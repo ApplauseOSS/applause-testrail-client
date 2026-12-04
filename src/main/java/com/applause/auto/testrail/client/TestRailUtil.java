@@ -1,6 +1,6 @@
 /*
 *
-* Copyright © 2023 Applause App Quality, Inc.
+* Copyright © 2023-2026 Applause App Quality, Inc.
 *
 * Licensed under the Apache License, Version 2.0 (the "License");
 * you may not use this file except in compliance with the License.
@@ -19,10 +19,14 @@ package com.applause.auto.testrail.client;
 
 import com.applause.auto.testrail.client.enums.TestResultStatus;
 import com.applause.auto.testrail.client.models.config.TestRailDto;
+import com.applause.auto.testrail.client.models.testrail.StatusDto;
 import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.regex.Pattern;
+import javax.annotation.Nullable;
 import lombok.NonNull;
 import lombok.experimental.UtilityClass;
 import lombok.extern.slf4j.Slf4j;
@@ -142,6 +146,71 @@ public class TestRailUtil {
           "return custom TestRail status id {} for {}", customTestRailStatus, status.getValue());
       return customTestRailStatus;
     }
+  }
+
+  /**
+   * Builds a case-insensitive lookup from TestRail status name to status id, for statuses a failed
+   * result may be reported with instead of its normal mapping. Each status is reachable by both its
+   * system name (e.g. custom_status1) and its label (e.g. Known Issue). If two statuses share a
+   * key, the first one wins and a warning is logged.
+   *
+   * <p>Two kinds of status are left out, so requesting one falls back to the normal mapping:
+   *
+   * <ul>
+   *   <li>Untested, which TestRail doesn't allow when adding a result. Sending it makes TestRail
+   *       reject the whole batch of results.
+   *   <li>Passed, so a failing test can't be reported as passed by mistake.
+   * </ul>
+   *
+   * @param statuses the statuses returned by TestRail's get_statuses
+   * @return map from normalized name or label to TestRail status id
+   */
+  public static Map<String, Integer> buildStatusLookup(@NonNull final List<StatusDto> statuses) {
+    final var lookup = new HashMap<String, Integer>();
+    for (final StatusDto status : statuses) {
+      if (!canReportFailureAs(status)) {
+        continue;
+      }
+      for (final String key : List.of(status.getName(), status.getLabel())) {
+        final var normalized = normalizeStatusName(key);
+        final var existing = lookup.putIfAbsent(normalized, status.getId());
+        if (existing != null && !existing.equals(status.getId())) {
+          log.warn(
+              "TestRail status [{}] matches both status id {} and {}, using {}",
+              key,
+              existing,
+              status.getId(),
+              existing);
+        }
+      }
+    }
+    return lookup;
+  }
+
+  /**
+   * Resolves a TestRail status name or label to its status id
+   *
+   * @param lookup the lookup from {@link #buildStatusLookup(List)}
+   * @param nameOrLabel the status system name or label. Case and surrounding whitespace are ignored
+   * @return the status id, or empty if the input is blank or no status matches
+   */
+  public static Optional<Integer> resolveStatusId(
+      @NonNull final Map<String, Integer> lookup, @Nullable final String nameOrLabel) {
+    if (StringUtils.isBlank(nameOrLabel)) {
+      return Optional.empty();
+    }
+    return Optional.ofNullable(lookup.get(normalizeStatusName(nameOrLabel)));
+  }
+
+  private static boolean canReportFailureAs(final StatusDto status) {
+    final boolean untested =
+        Boolean.TRUE.equals(status.getIsUntested())
+            || status.getId() == TESTRAIL_UNTESTED_STATUS_ID;
+    return !untested && status.getId() != TESTRAIL_PASSED_STATUS_ID;
+  }
+
+  private static String normalizeStatusName(final String name) {
+    return name.toLowerCase(Locale.ROOT).trim();
   }
 
   /**
