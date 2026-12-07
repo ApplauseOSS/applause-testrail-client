@@ -1,6 +1,6 @@
 /*
 *
-* Copyright © 2023 Applause App Quality, Inc.
+* Copyright © 2023-2026 Applause App Quality, Inc.
 *
 * Licensed under the Apache License, Version 2.0 (the "License");
 * you may not use this file except in compliance with the License.
@@ -31,6 +31,7 @@ import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Table;
 import java.net.Proxy;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -40,16 +41,21 @@ import lombok.AccessLevel;
 import lombok.AllArgsConstructor;
 import lombok.EqualsAndHashCode;
 import lombok.NonNull;
+import lombok.extern.slf4j.Slf4j;
 import okhttp3.OkHttpClient;
+import org.apache.commons.lang3.StringUtils;
 
 /** Handles uploading result to TestRail */
 @AllArgsConstructor(access = AccessLevel.PRIVATE)
+@Slf4j
 public class TestRailResultUploader {
   @NonNull private final TestRailConfigExtended testRailConfigExtended;
   @NonNull private final ProjectConfiguration projectConfiguration;
   @NonNull private final TestRailResultLogger testRailResultLogger;
   private final long testRailPlanId;
   @NonNull private final TestRailParamValidator paramValidator;
+  // TestRail status name or label (lowercase) -> status id, used for per-result status overrides
+  @NonNull private final Map<String, Integer> statusLookup;
 
   /**
    * @param testRailConfig mostly credentials
@@ -101,7 +107,12 @@ public class TestRailResultUploader {
             .getId();
     // make instance of this class
     return new TestRailResultUploader(
-        testRailConfigExtended, projectConfiguration, resultLogger, testRailPlanId, paramValidator);
+        testRailConfigExtended,
+        projectConfiguration,
+        resultLogger,
+        testRailPlanId,
+        paramValidator,
+        TestRailUtil.buildStatusLookup(statusesFromTestRail));
   }
 
   private static TestRailStatusMaps getTestRailStatusMaps(
@@ -199,9 +210,10 @@ public class TestRailResultUploader {
             resultsToLogByRunNameAndCaseId.put(
                 projectConfiguration.testRailRunName(),
                 TestRailUtil.extractTestCaseId(result.testCaseId()),
-                new TestRailStatusComment(
+                toStatusComment(
+                    result,
                     testRailConfigExtended.getStatusMaps().getStatusMap().get(result.status()),
-                    result.resultComment())));
+                    statusLookup)));
 
     var validateRequest =
         new TestRailValidateRequest(
@@ -215,16 +227,84 @@ public class TestRailResultUploader {
   }
 
   /**
+   * Builds the TestRail status and comment for a result. A FAILED result with a status override
+   * that matches a TestRail status (by system name or label) is reported with that status.
+   * Otherwise, the configured mapping for the result's status is used. Defects are always passed
+   * through when provided.
+   *
+   * @param result the result to upload
+   * @param mappedStatusId the TestRail status id configured for the result's status
+   * @param statusLookup lookup from TestRail status name or label to id
+   */
+  static TestRailStatusComment toStatusComment(
+      @NonNull final UploadResultDto result,
+      @NonNull final Integer mappedStatusId,
+      @NonNull final Map<String, Integer> statusLookup) {
+    final var override = result.testRailStatusOverride();
+    final var defects = StringUtils.trimToNull(result.defects());
+    if (StringUtils.isBlank(override)) {
+      return new TestRailStatusComment(mappedStatusId, result.resultComment(), defects);
+    }
+    if (result.status() != TestResultStatus.FAILED) {
+      log.warn(
+          "Ignoring requested TestRail status [{}] for case {}: only FAILED results can use one,"
+              + " but this result is {}",
+          override,
+          result.testCaseId(),
+          result.status());
+      return new TestRailStatusComment(mappedStatusId, result.resultComment(), defects);
+    }
+    final var overrideStatusId = TestRailUtil.resolveStatusId(statusLookup, override);
+    if (overrideStatusId.isPresent()) {
+      return new TestRailStatusComment(overrideStatusId.get(), result.resultComment(), defects);
+    }
+    log.warn(
+        "Requested TestRail status [{}] for case {} not found, reporting with the mapped {} status",
+        override,
+        result.testCaseId(),
+        result.status());
+    return new TestRailStatusComment(
+        mappedStatusId,
+        result.resultComment()
+            + "\n\nRequested TestRail status \""
+            + override
+            + "\" not found; reported as "
+            + result.status()
+            + ".",
+        defects);
+  }
+
+  /**
    * DTO Used for uploading result to testrail
    *
    * @param testCaseId The test case id
    * @param status The result status
    * @param resultComment The comment
+   * @param testRailStatusOverride Optional TestRail status name or label to report instead of the
+   *     mapped status. Only applies to FAILED results
+   * @param defects Optional comma-separated defect ids to link to the result
    */
   public record UploadResultDto(
       @EqualsAndHashCode.Include @NonNull String testCaseId,
       @NonNull TestResultStatus status,
-      @NonNull String resultComment) {}
+      @NonNull String resultComment,
+      @Nullable String testRailStatusOverride,
+      @Nullable String defects) {
+
+    /**
+     * DTO Used for uploading result to testrail, without a status override or defects
+     *
+     * @param testCaseId The test case id
+     * @param status The result status
+     * @param resultComment The comment
+     */
+    public UploadResultDto(
+        @NonNull final String testCaseId,
+        @NonNull final TestResultStatus status,
+        @NonNull final String resultComment) {
+      this(testCaseId, status, resultComment, null, null);
+    }
+  }
 
   /**
    * The full TestRail project configuration

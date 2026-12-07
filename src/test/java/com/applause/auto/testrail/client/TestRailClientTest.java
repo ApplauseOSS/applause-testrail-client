@@ -1,6 +1,6 @@
 /*
 *
-* Copyright © 2023 Applause App Quality, Inc.
+* Copyright © 2023-2026 Applause App Quality, Inc.
 *
 * Licensed under the Apache License, Version 2.0 (the "License");
 * you may not use this file except in compliance with the License.
@@ -22,6 +22,7 @@ import static org.mockito.Mockito.*;
 
 import com.applause.auto.testrail.client.errors.TestRailErrorStatus;
 import com.applause.auto.testrail.client.errors.TestRailException;
+import com.applause.auto.testrail.client.models.internal.TestRailStatusComment;
 import com.applause.auto.testrail.client.models.testrail.*;
 import jakarta.ws.rs.core.Response.Status;
 import java.net.SocketTimeoutException;
@@ -33,6 +34,7 @@ import okhttp3.OkHttpClient;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import retrofit2.Response;
 
 @SuppressWarnings({"unchecked", "rawtypes"})
@@ -230,6 +232,34 @@ public class TestRailClientTest {
     } catch (TestRailException e) {
       assertEquals(e.getStatus(), TestRailErrorStatus.ACCESS_DENIED);
     }
+  }
+
+  @SneakyThrows
+  @Test
+  public void testAddResultsSendsStatusCommentAndDefects() {
+    when(testRailApi.addResultsForCases(anyLong(), any())).thenReturn(mockFuture);
+    setResponseCode(Status.OK);
+    setResponseBody(List.of());
+
+    final var results = new LinkedHashMap<Long, TestRailStatusComment>();
+    results.put(11L, new TestRailStatusComment(7, "known issue comment", "ANDROID-8215"));
+    results.put(12L, new TestRailStatusComment(5, "plain failure"));
+    client.addResults(99L, results);
+
+    final var captor = ArgumentCaptor.forClass(AddTestResultsForCaseDto.class);
+    verify(testRailApi).addResultsForCases(eq(99L), captor.capture());
+    final var sent = captor.getValue().getResults();
+    assertEquals(2, sent.size());
+
+    final var withDefects = sent.get(0);
+    assertEquals(11L, withDefects.getCaseId());
+    assertEquals(7, withDefects.getStatusId());
+    assertEquals("known issue comment", withDefects.getComment());
+    assertEquals("ANDROID-8215", withDefects.getDefects());
+
+    final var withoutDefects = sent.get(1);
+    assertEquals(5, withoutDefects.getStatusId());
+    assertNull(withoutDefects.getDefects(), "2-arg status comment should send no defects");
   }
 
   @SneakyThrows

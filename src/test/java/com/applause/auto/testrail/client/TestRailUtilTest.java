@@ -1,6 +1,6 @@
 /*
 *
-* Copyright © 2023 Applause App Quality, Inc.
+* Copyright © 2023-2026 Applause App Quality, Inc.
 *
 * Licensed under the Apache License, Version 2.0 (the "License");
 * you may not use this file except in compliance with the License.
@@ -23,6 +23,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.applause.auto.testrail.client.enums.TestResultStatus;
 import com.applause.auto.testrail.client.models.config.TestRailDto;
+import com.applause.auto.testrail.client.models.testrail.StatusDto;
+import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 public class TestRailUtilTest {
@@ -98,5 +101,113 @@ public class TestRailUtilTest {
         statusCanceled,
         returnedMap.get(TestResultStatus.CANCELED).intValue(),
         "should have right property");
+  }
+
+  private static StatusDto status(final int id, final String name, final String label) {
+    return StatusDto.builder().id(id).name(name).label(label).build();
+  }
+
+  private static final List<StatusDto> STATUSES =
+      List.of(
+          status(1, "passed", "Passed"),
+          status(5, "failed", "Failed"),
+          status(7, "custom_status1", "Known Issue"),
+          status(8, "custom_status2", "AU Issue"));
+
+  @Test
+  public void testResolveStatusIdByName() {
+    final var lookup = TestRailUtil.buildStatusLookup(STATUSES);
+    assertEquals(Optional.of(7), TestRailUtil.resolveStatusId(lookup, "custom_status1"));
+  }
+
+  @Test
+  public void testResolveStatusIdByLabel() {
+    final var lookup = TestRailUtil.buildStatusLookup(STATUSES);
+    assertEquals(Optional.of(8), TestRailUtil.resolveStatusId(lookup, "AU Issue"));
+  }
+
+  @Test
+  public void testResolveStatusIdIgnoresCaseAndWhitespace() {
+    final var lookup = TestRailUtil.buildStatusLookup(STATUSES);
+    assertEquals(Optional.of(7), TestRailUtil.resolveStatusId(lookup, "  known ISSUE "));
+    assertEquals(Optional.of(7), TestRailUtil.resolveStatusId(lookup, "CUSTOM_STATUS1"));
+  }
+
+  @Test
+  public void testResolveStatusIdNotFound() {
+    final var lookup = TestRailUtil.buildStatusLookup(STATUSES);
+    assertEquals(Optional.empty(), TestRailUtil.resolveStatusId(lookup, "Does Not Exist"));
+  }
+
+  @Test
+  public void testResolveStatusIdBlankOrNull() {
+    final var lookup = TestRailUtil.buildStatusLookup(STATUSES);
+    assertEquals(Optional.empty(), TestRailUtil.resolveStatusId(lookup, null));
+    assertEquals(Optional.empty(), TestRailUtil.resolveStatusId(lookup, ""));
+    assertEquals(Optional.empty(), TestRailUtil.resolveStatusId(lookup, "   "));
+  }
+
+  @Test
+  public void testLookupExcludesUntestedByFlag() {
+    final var lookup =
+        TestRailUtil.buildStatusLookup(
+            List.of(
+                StatusDto.builder()
+                    .id(3)
+                    .name("untested")
+                    .label("Untested")
+                    .isUntested(true)
+                    .build()));
+    assertEquals(Optional.empty(), TestRailUtil.resolveStatusId(lookup, "Untested"));
+    assertEquals(Optional.empty(), TestRailUtil.resolveStatusId(lookup, "untested"));
+  }
+
+  @Test
+  public void testLookupExcludesUntestedByIdEvenWithoutFlag() {
+    // TestRail's built-in Untested status has id 3, even if the is_untested flag is missing
+    final var lookup = TestRailUtil.buildStatusLookup(List.of(status(3, "untested", "Untested")));
+    assertEquals(Optional.empty(), TestRailUtil.resolveStatusId(lookup, "Untested"));
+  }
+
+  @Test
+  public void testLookupExcludesPassed() {
+    final var lookup = TestRailUtil.buildStatusLookup(STATUSES);
+    assertEquals(Optional.empty(), TestRailUtil.resolveStatusId(lookup, "Passed"));
+    assertEquals(Optional.empty(), TestRailUtil.resolveStatusId(lookup, "passed"));
+  }
+
+  @Test
+  public void testLookupKeepsOtherBuiltInAndCustomStatuses() {
+    final var lookup =
+        TestRailUtil.buildStatusLookup(
+            List.of(
+                status(1, "passed", "Passed"),
+                status(2, "blocked", "Blocked"),
+                status(3, "untested", "Untested"),
+                status(4, "retest", "Retest"),
+                status(5, "failed", "Failed"),
+                status(7, "custom_status1", "Known Issue")));
+    assertEquals(Optional.of(2), TestRailUtil.resolveStatusId(lookup, "Blocked"));
+    assertEquals(Optional.of(4), TestRailUtil.resolveStatusId(lookup, "Retest"));
+    assertEquals(Optional.of(5), TestRailUtil.resolveStatusId(lookup, "Failed"));
+    assertEquals(Optional.of(7), TestRailUtil.resolveStatusId(lookup, "Known Issue"));
+  }
+
+  @Test
+  public void testBuildStatusLookupEmpty() {
+    final var lookup = TestRailUtil.buildStatusLookup(List.of());
+    assertTrue(lookup.isEmpty());
+    assertEquals(Optional.empty(), TestRailUtil.resolveStatusId(lookup, "Known Issue"));
+  }
+
+  @Test
+  public void testBuildStatusLookupDuplicateKeepsFirstAndDoesNotThrow() {
+    final var lookup =
+        TestRailUtil.buildStatusLookup(
+            List.of(
+                status(7, "custom_status1", "Known Issue"),
+                status(9, "custom_status3", "known issue")));
+    assertEquals(Optional.of(7), TestRailUtil.resolveStatusId(lookup, "Known Issue"));
+    assertEquals(Optional.of(9), TestRailUtil.resolveStatusId(lookup, "custom_status3"));
   }
 }
